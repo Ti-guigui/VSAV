@@ -11,7 +11,7 @@ VSAV.ess([
     ] },
   { t: 'RCP / arrêt cardiaque', ic: 'heart', items: [
       { k: 'Reconnaître', v: 'Ne répond pas + pas de respiration ou respiration agonique (<b>≤ 6/min</b>). Pouls : <b>10 s max</b>, fémoral chez le nourrisson.', go: 'rcp-acr/signes' },
-      { k: 'Rapports', v: 'Adulte <b>30/2</b> ; enfant et nourrisson <b>5 insufflations</b> puis <b>15/2</b> ; nouveau-né <b>3/1</b> à 120/min (après 40 insufflations à l’air en 1 min).', go: 'rcp-acr/enfant' },
+      { k: 'Rapports', v: 'Adulte <b>30/2</b> ; enfant et nourrisson <b>15/2</b>, en commençant par les compressions ; nouveau-né <b>3/1</b> à 120/min (après 40 insufflations à l’air en 1 min).', go: 'rcp-acr/enfant' },
       { k: 'Compressions', v: '<b>100–120/min</b> ; adulte ~5 cm sans dépasser 6 ; enfant 1/3 ≈ 5 cm ; nourrisson 1/3 ≈ 4 cm ; compression = relâchement.', go: 'rcp-gestes/compressions' },
       { k: 'DAE', v: 'Le plus tôt possible, électrodes posées sans arrêter la RCP ; reprise <b>immédiate</b> après le choc ; arrêt sur demande médicale seulement.', go: 'dae/etapes' },
       { k: 'Relais / O₂', v: 'Relais toutes les <b>2 min</b> (pendant l’analyse) ; O₂ en insufflation <b>15 L/min</b>.', go: 'rcp-acr/adulte' },
