@@ -1,5 +1,5 @@
 /* Service worker : pré-cache complet → l'application fonctionne hors ligne. */
-const CACHE = 'pulsar-vsav-cdf20bcb';
+const CACHE = 'pulsar-vsav-c44237cb';
 const ASSETS = [
   "./",
   "./404.html",
