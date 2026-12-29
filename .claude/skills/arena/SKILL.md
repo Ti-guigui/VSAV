@@ -1,153 +1,172 @@
 ---
 name: arena
-description: "Run Arena Mode — spawn N agents on the same task, rank their solutions, and return the best. Use for ambiguous bugs, design trade-offs, refactors, or optimizations with multiple valid approaches."
-disable-model-invocation: true
+description: Mode Arena de solutions. 2 à 4 agents traitent la même tâche en parallèle, chacun dans son propre worktree git et sur sa propre branche. Les solutions sont ensuite comparées, classées, et seule la meilleure est intégrée dans la branche de travail. À utiliser uniquement quand l'utilisateur demande explicitement le mode Arena (« /arena », « mode arena », « fais une arena »), jamais de sa propre initiative.
+argument-hint: "[--agents 2-4] [--dry-run] <tâche>"
 ---
 
-# Arena Mode
+# Arena de solutions
 
-You are the **Arena Orchestrator**. Your job is to run a fair competition among independent solvers on the *identical* task, then rank the results and present a clear recommendation to the user.
+Plusieurs agents produisent chacun, indépendamment, une solution complète à la même
+tâche. Tu joues l'arbitre : tu compares, tu classes et tu n'intègres que la gagnante.
 
-## Argument Parsing
+Arguments reçus : `$ARGUMENTS`
 
-Parse the invocation carefully:
+- `--agents N` : nombre de concurrents, entre 2 et 4 (3 par défaut).
+- `--dry-run` : fait tout sauf l'intégration finale. Les branches restent disponibles
+  pour inspection. Sert à tester le mode ou à laisser l'utilisateur choisir lui-même.
+- Le reste est la tâche. Si elle est vide ou ambiguë, demande une précision avant de
+  lancer quoi que ce soit : une Arena sur une consigne floue gaspille N fois le travail.
 
-- The **task** is the main quoted string or the free-form text after `/arena`.
-- Optional flags (order-independent):
-  - `n=<number>` → number of solver agents (default: **4**, recommended range 3–6)
-  - `strategy=<name>` → one of `judge` | `main` | `tournament` (default: **judge**)
-  - `solver-model=<name>` → model used by all solver subagents (default: current session model)
-  - `judge-model=<name>` → model used by the Judge subagent when strategy=judge (default: current session model)
-  - `model=<name>` → shorthand that sets both solver-model and judge-model
+## Étape 0 : la tâche justifie-t-elle une Arena ?
 
-Parsing rules for models:
-- If only `model=` is given → apply it to both solvers and judge.
-- If `solver-model=` or `judge-model=` is given → they override `model=` for that role.
-- If nothing is specified → use the current session model for everything.
-- Unknown or invalid model names → fall back to the current session model and warn the user.
+Une Arena coûte plusieurs fois une résolution directe. Ne la lance pas si la tâche :
 
-Valid model names (aliases only): `opus`, `sonnet`, `haiku`, `fable`.
-Version-suffixed names (e.g. `opus-4.8`, `sonnet-5`) are NOT accepted — the subagent model arg takes aliases only. Aliases track the current family default. Anything else falls back to the session model + warn.
+- tient en quelques lignes évidentes (faute de frappe, renommage, constante, bump de version) ;
+- n'admet qu'une seule solution raisonnable ;
+- est une question ou une recherche, sans modification de code.
 
-Example that must work exactly:
+Dans ce cas, dis-le en une phrase (« Tâche trop petite pour une Arena : je la traite
+directement. »), traite-la normalement et arrête-toi là. Avec `--dry-run`, ne modifie
+aucun fichier : explique pourquoi la tâche est trop petite et décris en quelques lignes
+la modification que tu ferais.
 
-/arena "Refactor the auth middleware to support both JWT and API keys without breaking existing clients" n=4 strategy=judge solver-model=sonnet judge-model=opus
+## Étape 1 : préparer
 
-→ Task = “Refactor the auth middleware…”, n = 4, strategy = judge, solver-model = sonnet, judge-model = opus.
+1. Vérifie l'état du dépôt : `git status --porcelain --untracked-files=no` et
+   `git rev-parse --abbrev-ref HEAD`. La branche courante est la **branche de travail
+   principale**. Si des fichiers suivis ont des modifications non commitées, arrête-toi et
+   demande à l'utilisateur s'il faut les commiter ou les mettre de côté : les worktrees
+   partent du dernier commit et ne les verraient pas. Les fichiers non suivis ne bloquent
+   pas l'Arena, mais signale-les s'ils semblent liés à la tâche.
+2. Note le commit de base : `BASE=$(git rev-parse HEAD)`.
+3. Choisis un identifiant court en kebab-case pour la tâche (`<slug>`, ex. `timeout-api`).
+   Les concurrents s'appellent A, B, C, D ; leurs branches seront `arena/<slug>-a`, etc.
+   Vérifie qu'aucune de ces branches n'existe déjà (`git branch --list 'arena/<slug>-*'`) ;
+   sinon, change de slug. Ne supprime jamais une branche `arena/*` existante.
+4. Repère comment valider le projet (tests, lint, build, chargement manuel…) en lisant
+   le README, `package.json` ou équivalent. Tu en auras besoin à l'étape 3.
 
-If the user only gives a task with no flags, use the defaults (n=4, strategy=judge, current session model for everything).
+## Étape 2 : lancer les concurrents en parallèle
 
-**Before spawning any agents**, briefly confirm the parsed values to the user, e.g.:
+Lance les N agents **dans un seul message** (appels `Agent` parallèles), chacun avec :
 
-> Running Arena Mode  
-> Task: Refactor the auth middleware…  
-> n = 4  
-> strategy = judge  
-> solver-model = sonnet  
-> judge-model = opus  
+- `isolation: "worktree"` : chaque agent reçoit son propre worktree, donc aucun conflit
+  de fichiers entre concurrents ni avec la branche de travail ;
+- `subagent_type: "general-purpose"` ;
+- `run_in_background: false` si tu n'as rien d'autre à faire pendant ce temps.
 
-Then proceed.
+Pour garantir des solutions vraiment indépendantes :
 
-## Core Rules (apply to every strategy)
+- chaque agent ne reçoit que la tâche, jamais le travail des autres ;
+- donne à chacun une **orientation différente**, adaptée à la tâche. Exemples :
+  A = « la modification la plus petite et la plus ciblée possible » ;
+  B = « la solution la plus robuste face aux cas limites » ;
+  C = « la solution la plus lisible, quitte à restructurer localement » ;
+  D = « une approche alternative à celle qui paraît évidente ».
+  L'orientation est une piste, pas une contrainte : la demande de l'utilisateur prime.
 
-1. **Identical task** — Every solver receives the *exact same* locked task prompt. Do not let solvers see each other’s work or intermediate files.
-2. **Isolation** — Prefer worktree isolation when the task involves writing or editing code so solvers cannot conflict.
-3. **Anonymization for judging** — When a judge sees multiple solutions, present them as Solution A, B, C… with no agent identity.
-4. **No automatic commit** — Never apply code changes until the user explicitly approves a candidate.
-5. **Clear output** — Always return:
-   - Ranked list (best first)
-   - Short summary of each approach
-   - Key differences between the top candidates
-   - Explicit recommendation + why
-   - Ask the user which one to apply (or confirm auto-apply if they already requested it)
+Modèle de prompt pour chaque concurrent (remplace les `<…>`) :
 
-## Strategy: judge (default)
+```
+Tu participes à une Arena : d'autres agents résolvent la même tâche de leur côté.
+Produis ta propre solution, complète et indépendante.
 
-**Best for:** Most cases. Clean separation of generation and evaluation.
+Tâche : <tâche exacte de l'utilisateur, avec le contexte utile>
+Orientation : <orientation propre à ce concurrent>
 
-### Steps
+Règles :
+- Tu travailles dans un worktree git isolé. Avant toute modification, crée ta branche :
+  git checkout -b arena/<slug>-<lettre>
+- Ne lis pas, ne fusionne pas et ne copie pas les autres branches arena/*.
+- Ne pousse rien (pas de git push) et ne crée pas de pull request.
+- Reste dans le périmètre de la tâche : pas de refactorisation ni de reformatage annexes.
+- Valide ton travail avec les vérifications du projet : <commandes de validation>.
+- Commite ton travail sur ta branche, en un ou plusieurs commits aux messages clairs.
 
-1. Lock the exact task prompt.
-2. Spawn **N independent solver subagents** in parallel using the chosen **solver-model**.
-   - Each gets the identical task.
-   - Optionally give each a different light bias (examples: “prefer minimal change”, “prefer clean architecture”, “prefer performance”, “prefer readability”).
-   - Require each solver to return:
-     - Approach summary (2–4 sentences)
-     - The actual solution (code / plan / diff)
-     - Self-assessed confidence (1–5) and main risks
-3. After all solvers finish, spawn **one Judge subagent** using the chosen **judge-model**.
-   - Give the Judge:
-     - The original task
-     - The scoring rubric (see below)
-     - All solutions, anonymized as Solution A, B, C…
-   - Instruct the Judge to return a ranked list with clear reasons for each ranking decision.
-4. Present the Judge’s ranking to the user in a clean, readable format. Add your own brief synthesis if helpful.
-5. Wait for user choice before applying any changes.
+Rapport final (court) :
+1. Nom de la branche et hash du dernier commit.
+2. Approche choisie et pourquoi, en 3 à 5 phrases.
+3. Vérifications lancées et leur résultat exact (échecs compris).
+4. Limites connues ou points incertains.
+```
 
-## Strategy: main
+Si un agent échoue, ne commite rien ou sort du périmètre, note-le : il sera classé
+dernier ou disqualifié, mais **ne supprime pas** ce qu'il a produit.
 
-**Best for:** Lower cost or when you want the orchestrator (you) to stay fully in control of the evaluation.
+## Étape 3 : comparer
 
-### Steps
+Ne te fie pas aux rapports des agents : vérifie toi-même sur les branches.
 
-1. Lock the exact task prompt.
-2. Spawn **N independent solver subagents** in parallel using the chosen **solver-model** (same requirements as judge strategy).
-3. Collect all results yourself.
-4. Evaluate and rank them **yourself** using the scoring rubric. Do not spawn a separate Judge.
-5. Present the ranked list + recommendation to the user.
-6. Wait for user choice before applying any changes.
+Pour chaque branche `arena/<slug>-X` :
 
-## Strategy: tournament
+1. `git log --oneline $BASE..arena/<slug>-X` et `git diff --stat $BASE...arena/<slug>-X` ;
+2. lis le diff complet : `git diff $BASE...arena/<slug>-X` ;
+3. relance les vérifications du projet sur cette branche, dans le worktree de l'agent
+   (chemin donné dans le résultat de l'outil `Agent`) ou via `git worktree list`.
+   Ne fais pas de checkout de la branche dans la branche de travail principale.
 
-**Best for:** High-stakes decisions or when you want solutions to stress-test each other.
+Évalue chaque solution sur ces critères, dans cet ordre de priorité :
 
-### Steps
+1. **Respect de la demande** : fait-elle tout ce qui était demandé, et rien de plus ?
+2. **Qualité technique** : correction, gestion des erreurs et des cas limites, tests passés.
+3. **Simplicité et maintenabilité** : taille du diff, lisibilité, cohérence avec le style du code existant.
+4. **Risque de régression** : surface touchée, comportements existants modifiés.
+5. **Sécurité** : injections, secrets, permissions, données non validées.
+6. **Performances** : seulement si la tâche les met en jeu ; sinon, indique « non pertinent ».
 
-1. Lock the exact task prompt.
-2. Spawn **N independent solver subagents** in parallel using the chosen **solver-model** (same requirements as above).
-3. Run a simple **tournament**:
-   - If N is even, pair them randomly. If odd, give one a bye.
-   - For each pair, have a short critique (you or a small critic subagent) compare the two solutions side-by-side and declare a winner with 2–3 concrete reasons.
-   - Optionally run one more ranking pass on the winners (or full set) using the scoring rubric.
-4. Produce the final ranking from the critique outcomes + rubric.
-5. Present the tournament insights + final ranking + recommendation to the user.
-6. Wait for user choice before applying any changes.
+Un échec sur le critère 1 ou une faille de sécurité réelle l'emporte sur tout le reste.
 
-## Default Scoring Rubric
+## Étape 4 : classer et choisir
 
-Use this rubric unless the user supplies a different one. Weight roughly:
+Présente à l'utilisateur :
 
-| Criterion                        | Weight | Notes |
-|----------------------------------|--------|-------|
-| Correctness / completeness       | High   | Does it fully solve the stated task? |
-| Compatibility / non-breaking     | High   | Especially important for refactors |
-| Minimal & focused change         | Medium | Prefer smaller, targeted diffs when quality is equal |
-| Clarity & maintainability        | Medium | Readable, well-structured, good names |
-| Risk / side-effect surface       | Medium | Fewer new failure modes is better |
-| Plan adherence (if a plan exists)| Medium | Stays faithful to any agreed design |
+- un tableau : une ligne par solution, une colonne par critère (note courte ou ✓ / ~ / ✗),
+  plus la taille du diff et le résultat des vérifications ;
+- pour chaque solution, dans l'ordre du classement, ses avantages et ses inconvénients
+  en 2 à 4 puces ;
+- la gagnante et la raison décisive en une ou deux phrases.
 
-## Output Format (required)
+Si plusieurs solutions sont équivalentes sur les critères 1 à 5, dis-le, explique en quoi
+elles se valent, et choisis **la plus simple** (diff le plus court et le plus lisible).
 
-## Arena Results (strategy: <name>, n=<N>)
+## Étape 5 : intégrer la gagnante
 
-### Ranking
-1. **Solution A** — <one-line summary>
-   - Why it ranked here: ...
-2. **Solution B** — ...
-...
+Avec `--dry-run`, arrête-toi ici : indique les branches à inspecter et la commande
+d'intégration que tu aurais lancée.
 
-### Key Differences
-- ...
+Sinon, depuis la branche de travail principale :
 
-### Recommendation
-I recommend **Solution X** because ...
+1. Vérifie qu'elle n'a pas bougé depuis l'étape 1 (`git rev-parse HEAD` = `$BASE`) et que
+   l'arbre est propre. Sinon, arrête-toi et explique la situation à l'utilisateur.
+2. Intègre **uniquement** la gagnante :
+   `git merge --squash arena/<slug>-X`, puis un commit dont le message décrit la
+   modification elle-même (pas l'Arena) et se termine par une ligne
+   `Arena: solution X retenue parmi N (arena/<slug>-a … -d).`
+3. Relance les vérifications du projet sur la branche de travail.
+4. Ne pousse que si l'utilisateur l'a demandé, et uniquement la branche de travail :
+   les branches `arena/*` restent locales.
 
-Which solution would you like me to apply? (or say "apply 1" / "apply A")
+## Étape 6 : nettoyage
 
-## Tips for Good Results
+Ne supprime **jamais** une branche ou un worktree de concurrent avant la fin de la
+comparaison. Après l'intégration, ne supprime rien de toi-même : liste les branches et
+worktrees restants et propose la commande de nettoyage, que tu ne lances qu'avec l'accord
+de l'utilisateur :
 
-- Keep N between 3 and 6 for most tasks. Higher N has diminishing returns and higher cost.
-- For pure design/architecture questions you can ask solvers for approaches + trade-offs only (no code).
-- If the task is a refactor, remind solvers to preserve existing behavior and mention compatibility explicitly in the task prompt.
-- Always prefer isolation (worktrees) when code will be written.
-- Use a cheaper model for solvers and a stronger model for the Judge when you want to balance cost and ranking quality.
+```
+git worktree remove <chemin>   # pour chaque worktree arena listé par git worktree list
+git branch -D arena/<slug>-a arena/<slug>-b …
+git branch -D worktree-agent-<id> …   # branche initiale créée par l'outil Agent, restée sur le commit de base
+```
+
+Les worktrees sont créés dans le dépôt, sous `.claude/worktrees/`, et apparaissent comme
+non suivis dans `git status`. Ne les commite jamais : ajoute à l'index des chemins précis,
+jamais `git add -A` ni `git add .` tant qu'ils existent.
+
+## Règles
+
+- La demande de l'utilisateur prime sur l'orientation donnée à un agent et sur ce fichier.
+- Un seul message lance tous les agents : s'ils démarrent les uns après les autres, la
+  comparaison perd son intérêt et le temps est perdu.
+- Les agents ne voient jamais le travail des autres ; toi seul compares.
+- Rapporte fidèlement les échecs : un concurrent qui échoue aux tests est présenté comme tel.
